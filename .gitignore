@@ -1,0 +1,4 @@
+.env
+.venv/
+.venv-python314-backup/
+__pycache__/
