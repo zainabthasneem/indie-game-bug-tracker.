@@ -16,7 +16,7 @@ from ai_provider import generate_json
 from pydantic import BaseModel
 
 from clarification import check_ambiguity
-
+from db import get_db_connection
 
 # SQL response structure
 class SQLResult(BaseModel):
@@ -38,21 +38,9 @@ load_dotenv()
 
 # Query History
 # Query History
-def initialize_query_history():
-
-    app_db_user = os.getenv("APP_DB_USER")
-    app_db_password = os.getenv("APP_DB_PASSWORD")
-
-    if not app_db_user or not app_db_password:
-        raise ValueError("Missing APP_DB_USER or APP_DB_PASSWORD in .env.")
-
-    connection = psycopg2.connect(
-        host="localhost",
-        database="indie_game_tracker_db",
-        user=app_db_user,
-        password=app_db_password,
-        port=5432
-    )
+def initialize_query_history(): 
+    connection = get_db_connection()
+    
 
     try:
         cursor = connection.cursor()
@@ -72,20 +60,7 @@ def save_query_history(
     execution_status,
     error_message=None
 ):
-
-    app_db_user = os.getenv("APP_DB_USER")
-    app_db_password = os.getenv("APP_DB_PASSWORD")
-
-    if not app_db_user or not app_db_password:
-        raise ValueError("APP_DB_USER or APP_DB_PASSWORD is missing from .env.")
-
-    connection = psycopg2.connect(
-        host="localhost",
-        database="indie_game_tracker_db",
-        user=app_db_user,
-        password=app_db_password,
-        port=5432
-    )
+    connection = get_db_connection()
 
     try:
         cursor = connection.cursor()
@@ -389,27 +364,8 @@ def check_read_only_request(question):
 # --------------------------------------------------
 
 def run_question(question):
-    check_read_only_request(question)
-    app_db_user = os.getenv("APP_DB_USER")
-    app_db_password = os.getenv("APP_DB_PASSWORD")
-
-    if not app_db_user or not app_db_password:
-        raise ValueError("APP_DB_USER or APP_DB_PASSWORD is missing from .env.")
-
-    connection = None
-    cursor = None
-
     try:
-
-        # Connect to PostgreSQL
-        connection = psycopg2.connect(
-            host="localhost",
-            database="indie_game_tracker_db",
-            user=app_db_user,
-            password=app_db_password,
-            port=5432
-        )
-
+        connection = get_db_connection()
         cursor = connection.cursor()
 
         # Retrieve database schema

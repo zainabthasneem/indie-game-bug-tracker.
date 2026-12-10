@@ -10,7 +10,17 @@ from google import genai
 
 # Load environment variables from the project folder
 load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env")
+def get_config_value(name):
+    value = os.getenv(name)
 
+    if value:
+        return value
+
+    try:
+        import streamlit as st
+        return st.secrets.get(name)
+    except Exception:
+        return None
 
 # AI models
 GROQ_MODEL = "openai/gpt-oss-120b"
@@ -19,8 +29,8 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 def generate_json(prompt):
 
-    groq_api_key = os.getenv("GROQ_API_KEY")
-    gemini_api_key = os.getenv("GEMINI_API_KEY")
+    groq_api_key = get_config_value("GROQ_API_KEY")
+    gemini_api_key = get_config_value("GEMINI_API_KEY")
 
     groq_error = None
 

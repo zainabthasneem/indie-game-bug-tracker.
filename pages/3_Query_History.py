@@ -6,7 +6,7 @@ import streamlit as st
 
 
 from dotenv import load_dotenv
-
+from db import get_db_connection
 
 # Load environment variables
 load_dotenv()
@@ -20,20 +20,7 @@ st.set_page_config(
 
 
 def get_query_history():
-
-    app_db_user = os.getenv("APP_DB_USER")
-    app_db_password = os.getenv("APP_DB_PASSWORD")
-
-    if not app_db_user or not app_db_password:
-        raise ValueError("APP_DB_USER or APP_DB_PASSWORD is missing from .env.")
-
-    connection = psycopg2.connect(
-        host="localhost",
-        database="indie_game_tracker_db",
-        user=app_db_user,
-        password=app_db_password,
-        port=5432
-    )
+    connection = get_db_connection()
 
     try:
 
@@ -83,6 +70,7 @@ st.divider()
 
 # Refresh button
 if st.button("🔄 Refresh Query History"):
+    st.cache_data.clear()
     st.rerun()
 
 
