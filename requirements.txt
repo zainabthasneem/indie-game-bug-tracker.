@@ -5,3 +5,4 @@ google-genai
 pydantic==2.13.5
 groq
 sqlglot
+plotly
