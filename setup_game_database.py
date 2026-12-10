@@ -82,7 +82,25 @@ try:
                     UNIQUE (game_id, tester_id, game_version, title)
                 );
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS query_history (
+                    history_id BIGSERIAL PRIMARY KEY,
+                    question TEXT NOT NULL,
+                    interpreted_request TEXT,
+                    sql_query TEXT,
+                    execution_status VARCHAR(20) NOT NULL,
+                    error_message TEXT,
+                    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
 
+            cursor.execute("""
+                GRANT SELECT, INSERT ON TABLE query_history TO textsql_user;
+            """)
+
+            cursor.execute("""
+                GRANT USAGE, SELECT ON SEQUENCE query_history_history_id_seq TO textsql_user;
+            """)
             cursor.execute("""
                 INSERT INTO games (title, genre)
                 VALUES

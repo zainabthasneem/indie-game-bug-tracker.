@@ -1,20 +1,8 @@
 
-import os
-import json
-
-from dotenv import load_dotenv
-from google import genai
-
-load_dotenv()
+from ai_provider import generate_json
 
 
 def check_ambiguity(question, schema):
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    if not api_key:
-        raise ValueError("Missing GEMINI_API_KEY in .env")
-
-    client = genai.Client(api_key=api_key)
 
     prompt = f"""
 You are the ambiguity detection engine of a Text-to-SQL system.
@@ -68,10 +56,4 @@ If the question is clear, return:
 }}
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={"response_mime_type": "application/json"}
-    )
-
-    return json.loads(response.text)
+    return generate_json(prompt)

@@ -3,9 +3,13 @@ import os
 
 import pandas as pd
 import plotly.express as px
+import plotly.io as pio
 import psycopg2
 import streamlit as st
 from dotenv import load_dotenv
+import html
+import math
+import streamlit.components.v1 as components
 
 load_dotenv()
 
@@ -26,7 +30,7 @@ TEXT = "#F8FAFC"
 # Custom CSS
 st.markdown("""
 <style>
-    
+
 /* Main dashboard background */
 .stApp {
     background:
@@ -126,6 +130,13 @@ hr {
     border-color: #302B50;
 }
 
+/* Bar charts - normal state */
+.stPlotlyChart .barlayer .point path {
+    filter: none !important;
+    transition: filter 0.3s ease;
+}
+
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -187,17 +198,22 @@ def style_chart(fig):
                 )
             )
 
+
+
         elif trace.type == "bar":
 
             trace.update(
                 marker=dict(
-                    color="#8B5CF6",
+                    color=PRIMARY,
+                    opacity=0.95,
                     line=dict(
                         color=SECONDARY,
-                        width=1
+                        width=1.8
                     )
                 )
             )
+
+
 
         elif trace.type == "scatter":
 
@@ -218,6 +234,193 @@ def style_chart(fig):
 
     return fig
 
+def display_glowing_bar_chart(fig, height=450):
+
+    plot_html = pio.to_html(
+        fig,
+        full_html=False,
+        include_plotlyjs="cdn",
+        config={"responsive": True}
+    )
+
+    hover_script = """
+    <script>
+    (function () {
+
+        function attachGlow() {
+
+            const gd = document.querySelector(".js-plotly-plot");
+
+            if (!gd || !gd.on || !gd._fullLayout) {
+                setTimeout(attachGlow, 100);
+                return;
+            }
+
+            if (gd.__glowAttached) return;
+            gd.__glowAttached = true;
+
+            function clearGlow() {
+                gd.querySelectorAll(".barlayer .point path")
+                    .forEach(function(path) {
+                        path.style.filter = "";
+                        path.style.stroke = "";
+                        path.style.strokeWidth = "";
+                    });
+            }
+
+            gd.on("plotly_hover", function(eventData) {
+
+                clearGlow();
+
+                const point = eventData.points[0];
+                if (!point) return;
+
+                const traces = gd.querySelectorAll(".barlayer .trace");
+                const trace = traces[point.curveNumber];
+
+                if (!trace) return;
+
+                const bars = trace.querySelectorAll(".point");
+                const bar = bars[point.pointNumber];
+
+                if (!bar) return;
+
+                const path = bar.querySelector("path");
+                if (!path) return;
+
+                path.style.transition =
+                    "filter 0.25s ease, stroke 0.25s ease";
+
+                path.style.stroke = "#C4B5FD";
+                path.style.strokeWidth = "2.5px";
+
+                path.style.filter =
+                    "drop-shadow(0 0 5px rgba(139, 92, 246, 0.95)) " +
+                    "drop-shadow(0 0 12px rgba(167, 139, 250, 0.85)) " +
+                    "drop-shadow(0 0 22px rgba(196, 181, 253, 0.7))";
+            });
+
+            gd.on("plotly_unhover", clearGlow);
+        }
+
+        setTimeout(attachGlow, 100);
+
+    })();
+    </script>
+    """
+
+    chart_html = f"""
+    <html>
+    <body style="margin:0; background:#17152B;">
+        {plot_html}
+        {hover_script}
+    </body>
+    </html>
+    """
+
+    components.html(
+        chart_html,
+        height=height,
+        scrolling=False
+    )
+
+
+def display_glowing_line_chart(fig, height=450):
+
+    plot_html = pio.to_html(
+        fig,
+        full_html=False,
+        include_plotlyjs="cdn",
+        config={"responsive": True}
+    )
+
+    hover_script = """
+    <script>
+    (function () {
+
+        function attachGlow() {
+
+            const gd = document.querySelector(".js-plotly-plot");
+
+            if (!gd || !gd.on || !gd._fullLayout) {
+                setTimeout(attachGlow, 100);
+                return;
+            }
+
+            if (gd.__lineGlowAttached) return;
+            gd.__lineGlowAttached = true;
+
+           function clearGlow() {
+
+    gd.querySelectorAll(".scatterlayer .trace .js-line, .scatterlayer .point")
+        .forEach(function(element) {
+            element.style.filter = "";
+        });
+}
+
+            function applyLineGlow() {
+
+    const lines = gd.querySelectorAll(
+        ".scatterlayer .trace .js-line"
+    );
+
+    lines.forEach(function(line) {
+        line.style.filter =
+            "drop-shadow(0 0 5px rgba(139, 92, 246, 1)) " +
+            "drop-shadow(0 0 12px rgba(167, 139, 250, 0.9)) " +
+            "drop-shadow(0 0 22px rgba(196, 181, 253, 0.8))";
+    });
+}
+
+gd.addEventListener("mousemove", function(event) {
+
+    const rect = gd.getBoundingClientRect();
+
+    const mouseX = event.clientX - rect.left;
+    const mouseY = event.clientY - rect.top;
+
+    const plotArea = gd.querySelector(".nsewdrag");
+
+    if (!plotArea) return;
+
+    const plotRect = plotArea.getBoundingClientRect();
+
+    const insidePlot =
+        event.clientX >= plotRect.left &&
+        event.clientX <= plotRect.right &&
+        event.clientY >= plotRect.top &&
+        event.clientY <= plotRect.bottom;
+
+    if (insidePlot) {
+        applyLineGlow();
+    } else {
+        clearGlow();
+    }
+});
+
+gd.addEventListener("mouseleave", clearGlow);
+        }
+
+        setTimeout(attachGlow, 100);
+
+    })();
+    </script>
+    """
+
+    chart_html = f"""
+    <html>
+    <body style="margin:0; background:#17152B;">
+        {plot_html}
+        {hover_script}
+    </body>
+    </html>
+    """
+
+    components.html(
+        chart_html,
+        height=height,
+        scrolling=False
+    )
 
 
 
@@ -230,16 +433,17 @@ st.caption("Overview of games, testers and bug reports")
 # Connect to PostgreSQL
 def get_connection():
 
-    db_password = os.getenv("DB_PASSWORD")
+    app_db_user = os.getenv("APP_DB_USER")
+    app_db_password = os.getenv("APP_DB_PASSWORD")
 
-    if not db_password:
-        raise ValueError("DB_PASSWORD is missing from .env")
+    if not app_db_user or not app_db_password:
+        raise ValueError("APP_DB_USER or APP_DB_PASSWORD is missing from .env")
 
     return psycopg2.connect(
         host="localhost",
         database="indie_game_tracker_db",
-        user="postgres",
-        password=db_password,
+        user=app_db_user,
+        password=app_db_password,
         port=5432
     )
 
@@ -417,22 +621,272 @@ with left:
 
     if not severity_data.empty:
 
-        fig = px.pie(
-            severity_data,
-            names="Severity",
-            values="Count",
-            hole=0.4,
-            color_discrete_sequence=[
-                PRIMARY,
-                SECONDARY,
-                CARD
-            ]
+
+        # Futuristic glossy donut chart
+        chart_colors = {
+            "low": ("#494263", "#8B5CF6"),
+            "medium": ("#A78BFA", "#C4B5FD"),
+            "high": ("#8B5CF6", "#C4B5FD"),
+            "critical": ("#C4B5FD", "#A78BFA")
+        }
+
+        total_count = severity_data["Count"].sum()
+
+        svg_segments = []
+        svg_labels = []
+        svg_legend = []
+        gradient_defs = []
+
+        cx, cy = 180, 185
+        outer_radius = 135
+        inner_radius = 78
+
+        current_angle = -90
+
+        for index, row in severity_data.iterrows():
+
+            severity = str(row["Severity"])
+            count = int(row["Count"])
+
+            if count <= 0 or total_count <= 0:
+                continue
+
+            percentage = count / total_count
+            sweep = percentage * 360
+
+            start_angle = math.radians(current_angle)
+            end_angle = math.radians(current_angle + sweep)
+
+            large_arc = 1 if sweep > 180 else 0
+
+            x1 = cx + outer_radius * math.cos(start_angle)
+            y1 = cy + outer_radius * math.sin(start_angle)
+
+            x2 = cx + outer_radius * math.cos(end_angle)
+            y2 = cy + outer_radius * math.sin(end_angle)
+
+            x3 = cx + inner_radius * math.cos(end_angle)
+            y3 = cy + inner_radius * math.sin(end_angle)
+
+            x4 = cx + inner_radius * math.cos(start_angle)
+            y4 = cy + inner_radius * math.sin(start_angle)
+
+            path = (
+                f"M {x1:.2f} {y1:.2f} "
+                f"A {outer_radius} {outer_radius} 0 "
+                f"{large_arc} 1 {x2:.2f} {y2:.2f} "
+                f"L {x3:.2f} {y3:.2f} "
+                f"A {inner_radius} {inner_radius} 0 "
+                f"{large_arc} 0 {x4:.2f} {y4:.2f} Z"
+            )
+
+            color_start, color_end = chart_colors[severity]
+
+            gradient_id = f"gradient{index}"
+
+            gradient_defs.append(
+                f"""
+                <linearGradient id="{gradient_id}"
+                    x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="{color_end}"/>
+                    <stop offset="50%" stop-color="{color_start}"/>
+                    <stop offset="100%" stop-color="{color_end}"/>
+                </linearGradient>
+                """
+            )
+
+            percentage_text = f"{percentage * 100:.0f}%"
+
+            mid_angle = math.radians(current_angle + sweep / 2)
+
+            label_radius = (outer_radius + inner_radius) / 2
+
+            label_x = cx + label_radius * math.cos(mid_angle)
+            label_y = cy + label_radius * math.sin(mid_angle)
+
+            tooltip = (
+                f"{severity.title()}: {count} bug reports "
+                f"({percentage_text})"
+            )
+
+            svg_segments.append(
+                f"""
+                <g class="segment">
+                    <title>{html.escape(tooltip)}</title>
+
+                    <path
+                        d="{path}"
+                        fill="url(#{gradient_id})"
+                        stroke="#17152B"
+                        stroke-width="2"
+                        filter="url(#purpleGlow)"
+                    />
+
+                    <path
+                        d="{path}"
+                        fill="url(#gloss)"
+                        opacity="0.30"
+                        pointer-events="none"
+                    />
+                </g>
+                """
+            )
+
+            svg_labels.append(
+                f"""
+                <text
+                    x="{label_x:.2f}"
+                    y="{label_y:.2f}"
+                    text-anchor="middle"
+                    dominant-baseline="middle"
+                    class="percentage"
+                >{percentage_text}</text>
+                """
+            )
+
+            legend_y = 145 + index * 36
+
+            svg_legend.append(
+                f"""
+                <g class="legend-item">
+                    <circle
+                        cx="365"
+                        cy="{legend_y}"
+                        r="7"
+                        fill="{color_end}"
+                    />
+                    <text
+                        x="382"
+                        y="{legend_y + 5}"
+                        class="legend-text"
+                    >{html.escape(severity.title())} ({count})</text>
+                </g>
+                """
+            )
+
+            current_angle += sweep
+
+        if total_count > 0:
+
+            chart_content = "".join(svg_segments)
+            label_content = "".join(svg_labels)
+
+        else:
+
+            chart_content = """
+                <circle cx="180" cy="185" r="135"
+                    fill="#302B50"/>
+                <circle cx="180" cy="185" r="78"
+                    fill="#17152B"/>
+                <text x="180" y="190"
+                    text-anchor="middle"
+                    fill="#C4B5FD"
+                    font-size="16">
+                    No data
+                </text>
+            """
+
+            label_content = ""
+
+        chart_html = f"""
+        <html>
+        <head>
+        <style>
+
+            body {{
+                margin: 0;
+                background: #17152B;
+                font-family: Arial, sans-serif;
+            }}
+
+            svg {{
+                width: 100%;
+                height: 380px;
+            }}
+
+            .segment {{
+                cursor: pointer;
+                transition: filter 0.25s ease;
+            }}
+
+            .segment:hover {{
+                filter: brightness(1.3);
+            }}
+
+            .percentage {{
+                fill: #F8FAFC;
+                font-size: 15px;
+                font-weight: bold;
+                pointer-events: none;
+            }}
+
+            .legend-text {{
+                fill: #F8FAFC;
+                font-size: 14px;
+            }}
+
+        </style>
+        </head>
+
+        <body>
+
+        <svg viewBox="0 0 510 370"
+             xmlns="http://www.w3.org/2000/svg">
+
+            <defs>
+
+                {''.join(gradient_defs)}
+
+                <linearGradient id="gloss"
+                    x1="0%" y1="0%" x2="0%" y2="100%">
+
+                    <stop offset="0%"
+                        stop-color="#FFFFFF"
+                        stop-opacity="0.45"/>
+
+                    <stop offset="45%"
+                        stop-color="#C4B5FD"
+                        stop-opacity="0.12"/>
+
+                    <stop offset="100%"
+                        stop-color="#17152B"
+                        stop-opacity="0.18"/>
+
+                </linearGradient>
+
+                <filter id="purpleGlow"
+                    x="-40%" y="-40%"
+                    width="180%" height="180%">
+
+                    <feGaussianBlur
+                        stdDeviation="5"
+                        result="blur"/>
+
+                    <feMerge>
+                        <feMergeNode in="blur"/>
+                        <feMergeNode in="SourceGraphic"/>
+                    </feMerge>
+
+                </filter>
+
+            </defs>
+
+            {chart_content}
+            {label_content}
+            {''.join(svg_legend)}
+
+        </svg>
+
+        </body>
+        </html>
+        """
+
+        components.html(
+            chart_html,
+            height=390,
+            scrolling=False
         )
 
-        st.plotly_chart(
-            style_chart(fig),
-            use_container_width=True
-        )
 
     else:
 
@@ -462,10 +916,8 @@ with right:
         text="Count"
     )
 
-    st.plotly_chart(
-        style_chart(fig),
-        use_container_width=True
-    )
+    display_glowing_bar_chart(style_chart(fig))
+
 
 
 st.divider()
@@ -492,10 +944,8 @@ if not tester_data.empty:
         title="Number of Bugs Reported by Each Tester"
     )
 
-    st.plotly_chart(
-        style_chart(fig),
-        use_container_width=True
-    )
+    display_glowing_bar_chart(style_chart(fig))
+
 
 else:
 
@@ -533,10 +983,7 @@ if not filtered_bugs.empty:
         marker=dict(color=SECONDARY, size=9)
     )
 
-    st.plotly_chart(
-        style_chart(fig),
-        use_container_width=True
-    )
+    display_glowing_line_chart(style_chart(fig))
 
 else:
 
@@ -563,10 +1010,8 @@ if not game_data.empty:
         text="Bug Reports"
     )
 
-    st.plotly_chart(
-        style_chart(fig),
-        use_container_width=True
-    )
+    display_glowing_bar_chart(style_chart(fig))
+
 
 else:
 

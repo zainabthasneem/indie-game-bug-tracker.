@@ -1,13 +1,18 @@
-
+import json
+import re
+import difflib
 import pandas as pd
 import plotly.express as px
 import os
+import time
 
 import psycopg2
+import sqlglot
+from sqlglot import exp
 import streamlit as st
 
 from dotenv import load_dotenv
-from google import genai
+from ai_provider import generate_json
 from pydantic import BaseModel
 
 from clarification import check_ambiguity
@@ -26,14 +31,101 @@ class SQLCorrection(BaseModel):
     sql_explanation: str
 
 
+
 # Load environment variables
 load_dotenv()
 
+
+# Query History
+# Query History
+def initialize_query_history():
+
+    app_db_user = os.getenv("APP_DB_USER")
+    app_db_password = os.getenv("APP_DB_PASSWORD")
+
+    if not app_db_user or not app_db_password:
+        raise ValueError("Missing APP_DB_USER or APP_DB_PASSWORD in .env.")
+
+    connection = psycopg2.connect(
+        host="localhost",
+        database="indie_game_tracker_db",
+        user=app_db_user,
+        password=app_db_password,
+        port=5432
+    )
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute("SELECT 1 FROM query_history LIMIT 0;")
+
+        cursor.close()
+
+    finally:
+        connection.close()
+
+
+def save_query_history(
+    question,
+    interpreted_request,
+    sql_query,
+    execution_status,
+    error_message=None
+):
+
+    app_db_user = os.getenv("APP_DB_USER")
+    app_db_password = os.getenv("APP_DB_PASSWORD")
+
+    if not app_db_user or not app_db_password:
+        raise ValueError("APP_DB_USER or APP_DB_PASSWORD is missing from .env.")
+
+    connection = psycopg2.connect(
+        host="localhost",
+        database="indie_game_tracker_db",
+        user=app_db_user,
+        password=app_db_password,
+        port=5432
+    )
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            INSERT INTO query_history (
+                question,
+                interpreted_request,
+                sql_query,
+                execution_status,
+                error_message
+            )
+            VALUES (%s, %s, %s, %s, %s);
+        """, (
+            question,
+            interpreted_request,
+            sql_query,
+            execution_status,
+            error_message
+        ))
+
+        connection.commit()
+        cursor.close()
+
+    finally:
+        connection.close()
+
+
+
 st.set_page_config(
+
     page_title="Text-to-SQL App",
     page_icon="🔎"
 )
 
+# Initialize Query History table
+try:
+    initialize_query_history()
+except Exception as error:
+    st.warning(f"Query History initialization failed: {error}")
 
 # Initialize session state
 if "pending_question" not in st.session_state:
@@ -57,6 +149,7 @@ if "clarification_context" not in st.session_state:
     st.session_state.clarification_context = None
 
 # SQL Validation
+
 def validate_sql(sql, cursor, connection):
 
     sql = sql.strip()
@@ -64,25 +157,66 @@ def validate_sql(sql, cursor, connection):
     if not sql:
         raise ValueError("SQL query is empty.")
 
-    first_word = sql.split(maxsplit=1)[0].lower()
+    # Parse SQL using PostgreSQL syntax
+    try:
+        statements = sqlglot.parse(sql, read="postgres")
+    except sqlglot.errors.ParseError:
+        raise ValueError("Invalid SQL syntax.")
 
-    if first_word != "select":
+    statements = [
+        statement for statement in statements
+        if statement is not None
+    ]
+
+    # Allow exactly one SQL statement
+    if len(statements) != 1:
+        raise ValueError("Only one SQL statement is allowed.")
+
+    expression = statements[0]
+
+    # Allow SELECT queries only
+    if not isinstance(expression, exp.Select):
         raise ValueError("Only SELECT queries are allowed.")
 
-    if ";" in sql:
-        raise ValueError("Multiple SQL statements are not allowed.")
+    # Reject data-modifying operations, including inside CTEs
+    forbidden_operations = (
+        exp.Insert,
+        exp.Update,
+        exp.Delete,
+        exp.Create,
+        exp.Drop,
+        exp.Alter,
+        exp.Merge,
+        exp.Command,
+    )
 
+    if any(expression.find_all(*forbidden_operations)):
+        raise ValueError("Data modification commands are not allowed.")
+
+    # Reject SELECT INTO
+    if expression.args.get("into") is not None:
+        raise ValueError("SELECT INTO is not allowed.")
+
+    # Reject row-locking queries
+    if expression.args.get("locks"):
+        raise ValueError("Row-locking queries are not allowed.")
+
+    # Start a read-only transaction
     connection.rollback()
-    connection.set_session(readonly=True)
+    cursor.execute("SET TRANSACTION READ ONLY")
 
+    # Check the query plan
     cursor.execute("EXPLAIN " + sql)
     cursor.fetchall()
 
     return True
 
 
+
 # AI Error Correction
-def correct_sql_error(client, question, schema, sql, error):
+
+# AI Error Correction
+def correct_sql_error(question, schema, sql, error):
 
     prompt = f"""
 You are a PostgreSQL SQL error correction assistant.
@@ -113,42 +247,154 @@ Return JSON with exactly these fields:
 - sql_explanation: beginner-friendly explanation of the corrected query.
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={"response_mime_type": "application/json"}
+    response_data = generate_json(prompt)
+
+    return SQLCorrection.model_validate(response_data)
+# AI Result Summary
+
+# --------------------------------------------------
+# AI RESULT SUMMARY
+# --------------------------------------------------
+
+def generate_result_summary(
+    question,
+    interpreted_request,
+    columns,
+    rows
+):
+
+    prompt = f"""
+You are an AI data analyst for a Text-to-SQL application.
+
+Original user question:
+{question}
+
+Interpreted request:
+{interpreted_request}
+
+Result columns:
+{columns}
+
+Query results:
+{json.dumps(rows, default=str)}
+
+Analyze the query results.
+
+Return JSON with exactly these fields:
+- summary: A short, clear summary of the results.
+- key_findings: A list of important findings.
+
+Rules:
+1. Use only information present in the results.
+2. Do not invent values or statistics.
+3. If there are no meaningful findings,
+   return an empty key_findings list.
+4. Use simple and understandable English.
+"""
+
+    response_data = generate_json(prompt)
+
+    summary = response_data.get("summary")
+    key_findings = response_data.get("key_findings")
+
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValueError("AI did not provide a valid result summary.")
+
+    if not isinstance(key_findings, list):
+        raise ValueError("AI did not provide valid key findings.")
+
+    return {
+        "summary": summary,
+        "key_findings": key_findings
+    }
+
+# --------------------------------------------------
+# READ-ONLY REQUEST SAFETY CHECK
+# --------------------------------------------------
+
+
+def check_read_only_request(question):
+
+    normalized_question = re.sub(
+        r"[_\-]+", " ", question.lower()
+    )
+    normalized_question = " ".join(normalized_question.split())
+
+    # Allow narrowly defined educational questions
+    educational_patterns = (
+        r"what does (the )?(sql )?(delete|drop|truncate|update|insert|alter|create) (command|statement|keyword) mean\??",
+        r"what is (the )?(sql )?(delete|drop|truncate|update|insert|alter|create) (command|statement|keyword)\??",
+        r"explain (the )?(sql )?(delete|drop|truncate|update|insert|alter|create) (command|statement|keyword)",
+        r"how does (the )?(delete|drop|truncate|update|insert|alter|create) (command|statement) work( in sql)?\??"
     )
 
-    return SQLCorrection.model_validate_json(response.text)
+    if any(
+        re.fullmatch(pattern, normalized_question)
+        for pattern in educational_patterns
+    ):
+        return
 
+    modification_actions = {
+        "delete", "drop", "truncate", "update",
+        "insert", "alter", "create", "remove",
+        "erase", "clear", "wipe", "destroy",
+        "modify", "change", "replace", "overwrite",
+        "purge", "empty", "reset", "edit",
+        "upsert", "merge", "append"
+    }
 
-# Main Text-to-SQL function
+    words = re.findall(r"[a-z]+", normalized_question)
+
+    for word in words:
+
+        if word in modification_actions:
+            raise ValueError(
+                "Database modification requests are not allowed. "
+                "This assistant only supports read-only queries."
+            )
+
+        if len(word) >= 4 and difflib.get_close_matches(
+            word,
+            modification_actions,
+            n=1,
+            cutoff=0.84
+        ):
+            raise ValueError(
+                "Possible database modification request detected. "
+                "This assistant only supports read-only queries."
+            )
+
+    indirect_patterns = (
+        r"\bget rid of\b",
+        r"\bmake .* disappear\b",
+        r"\bmake .* vanish\b",
+        r"\bempty out\b",
+        r"\bclean out\b",
+        r"\bremove everything\b",
+        r"\bstart over\b",
+        r"\bget everything out\b",
+        r"\bmake .* empty\b",
+        r"\bleave no .* behind\b"
+    )
+
+    for pattern in indirect_patterns:
+        if re.search(pattern, normalized_question):
+            raise ValueError(
+                "Possible database modification request detected. "
+                "This assistant only supports read-only queries."
+            )
+
+# --------------------------------------------------
+# MAIN TEXT-TO-SQL FUNCTION
+# --------------------------------------------------
+
 def run_question(question):
+    check_read_only_request(question)
+    app_db_user = os.getenv("APP_DB_USER")
+    app_db_password = os.getenv("APP_DB_PASSWORD")
 
-    if not question.strip():
-        raise ValueError("Please enter a question.")
-
-    # Block direct database modification requests
-    blocked_commands = (
-        "drop", "delete", "update", "insert",
-        "alter", "truncate", "create"
-    )
-
-    first_word = question.strip().lower().split()[0]
-
-    if first_word in blocked_commands:
-        raise ValueError(
-            "Database modification commands are not allowed. "
-            "This assistant only supports read-only queries."
-        )
-
-    api_key = os.getenv("GEMINI_API_KEY")
-    db_password = os.getenv("DB_PASSWORD")
-
-    if not api_key or not db_password:
-        raise ValueError(
-            "Missing GEMINI_API_KEY or DB_PASSWORD in .env."
-        )
+    if not app_db_user or not app_db_password:
+        raise ValueError("APP_DB_USER or APP_DB_PASSWORD is missing from .env.")
 
     connection = None
     cursor = None
@@ -159,16 +405,19 @@ def run_question(question):
         connection = psycopg2.connect(
             host="localhost",
             database="indie_game_tracker_db",
-            user="postgres",
-            password=db_password,
+            user=app_db_user,
+            password=app_db_password,
             port=5432
         )
 
         cursor = connection.cursor()
 
-        # Extract database schema
+        # Retrieve database schema
         cursor.execute("""
-            SELECT table_name, column_name, data_type
+            SELECT
+                table_name,
+                column_name,
+                data_type
             FROM information_schema.columns
             WHERE table_schema = 'public'
             ORDER BY table_name, ordinal_position;
@@ -176,11 +425,17 @@ def run_question(question):
 
         schema_rows = cursor.fetchall()
 
+        if not schema_rows:
+            raise ValueError(
+                "No database tables or columns were found."
+            )
+
         schema = "\n".join(
             f"Table: {table}, Column: {column}, Type: {data_type}"
             for table, column, data_type in schema_rows
         )
-               # Get actual database values for clarification
+
+        # Get actual database values for clarification
         cursor.execute("""
             SELECT game_id, title
             FROM games
@@ -213,31 +468,25 @@ def run_question(question):
 Actual games in the database:
 {game_rows}
 
-Actual severity values:
+Available severity levels:
 {severity_values}
 
-Actual status values:
+Available bug statuses:
 {status_values}
 """
-        game_rows = cursor.fetchall()
 
-        database_context = (
-            "\nActual games in the database:\n"
-            + "\n".join(
-                f"Game ID: {game_id}, Title: {title}"
-                for game_id, title in game_rows
-            )
-        )
         # Prepare previous conversation
         conversation_history = "\n".join(
             f"{message['role']}: {message['content']}"
             for message in st.session_state.chat_history
         )
 
-        # STEP 1: Check ambiguity using conversation context
+        # STEP 1: CHECK AMBIGUITY
+
         ambiguity_question = question
 
         if conversation_history:
+
             ambiguity_question = f"""
 Previous conversation:
 {conversation_history}
@@ -249,7 +498,7 @@ Current user question:
         ambiguity_result = check_ambiguity(
             ambiguity_question,
             schema + database_context
-)
+        )
 
         if ambiguity_result["is_ambiguous"]:
 
@@ -267,14 +516,16 @@ Current user question:
                 "follow_up": follow_up
             }
 
-        # STEP 2: Generate SQL
-        client = genai.Client(api_key=api_key)
+        # STEP 2: GENERATE SQL
 
         prompt = f"""
 You are a Text-to-SQL assistant for a PostgreSQL database.
 
 Database schema:
 {schema}
+
+Actual database values:
+{database_context}
 
 Previous conversation:
 {conversation_history if conversation_history else "No previous conversation."}
@@ -284,7 +535,8 @@ Current user question:
 
 IMPORTANT:
 1. Understand the current question using the previous conversation.
-2. Resolve words such as "it", "that", "which one" and "those" using previous context.
+2. Resolve words such as "it", "that", "which one" and "those"
+   using previous context.
 3. Do not ask the user to repeat information already provided.
 4. Preserve the meaning of the current question.
 
@@ -293,7 +545,8 @@ Rules:
 2. Generate only one read-only SELECT query.
 3. For game questions, join bug_reports.game_id to games.game_id.
 4. For tester questions, join bug_reports.tester_id to testers.tester_id.
-5. For text comparisons, use case-insensitive matching with LOWER(column) = LOWER('value') when appropriate.
+5. For text comparisons, use case-insensitive matching with
+   LOWER(column) = LOWER('value') when appropriate.
 6. Use the actual values stored in the database when filtering text columns.
 7. Never generate SQL that changes data or the database.
 8. Do not generate multiple SQL statements.
@@ -311,13 +564,9 @@ For sql_explanation:
 5. Keep the explanation simple and accurate.
 """
 
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config={"response_mime_type": "application/json"}
-        )
+        response_data = generate_json(prompt)
 
-        result = SQLResult.model_validate_json(response.text)
+        result = SQLResult.model_validate(response_data)
 
         if not result.sql:
             raise ValueError("The AI did not provide a SQL query.")
@@ -327,11 +576,14 @@ For sql_explanation:
         if sql.endswith(";"):
             sql = sql[:-1].strip()
 
-        # STEP 3: Validate and execute SQL
         sql_explanation = result.sql_explanation
 
+        # STEP 3: VALIDATE AND EXECUTE SQL
+
         try:
+
             validate_sql(sql, cursor, connection)
+            query_start_time = time.perf_counter()
             cursor.execute(sql)
 
         except psycopg2.Error as sql_error:
@@ -344,9 +596,9 @@ For sql_explanation:
 
             connection.rollback()
 
-            # STEP 4: Ask AI to correct the SQL
+            # STEP 4: AI ERROR CORRECTION
+
             correction = correct_sql_error(
-                client,
                 question,
                 schema,
                 sql,
@@ -364,15 +616,35 @@ For sql_explanation:
             validate_sql(sql, cursor, connection)
 
             # Execute corrected SQL
+            query_start_time = time.perf_counter()
             cursor.execute(sql)
 
-        # STEP 5: Fetch results
+        # STEP 5: COLLECT QUERY RESULTS
+
         columns = [
             description[0]
             for description in cursor.description
         ]
 
         rows = cursor.fetchmany(50)
+        execution_time_ms = (
+            time.perf_counter() - query_start_time
+        ) * 1000
+
+        rows_retrieved = len(rows)
+        result_rows = [
+            dict(zip(columns, row))
+            for row in rows
+        ]
+
+        # STEP 6: GENERATE AI RESULT SUMMARY
+
+        result_summary = generate_result_summary(
+            question,
+            result.interpreted_request,
+            columns,
+            result_rows
+        )
 
         return {
             "kind": "answer",
@@ -381,12 +653,11 @@ For sql_explanation:
             "sql_explanation": sql_explanation,
             "validation": "Passed",
             "columns": columns,
-            "rows": [
-                dict(zip(columns, row))
-                for row in rows
-            ]
+            "rows": result_rows,
+            "result_summary": result_summary,
+            "execution_time_ms": execution_time_ms,
+            "rows_retrieved": rows_retrieved
         }
-
     finally:
 
         if cursor is not None:
@@ -522,18 +793,48 @@ with st.sidebar:
 
 
 
+# Smart Question Suggestions
+st.subheader("Smart Question Suggestions")
+
+suggestions = [
+    "Which game has the most bug reports?",
+    "Show all open critical bugs.",
+    "Which tester reported the most bugs?",
+    "How many bugs are reported for each game?",
+    "Which games have unresolved bugs?"
+]
+
+suggestion_columns = st.columns(2)
+
+for index, suggestion in enumerate(suggestions):
+
+    with suggestion_columns[index % 2]:
+
+        if st.button(
+            suggestion,
+            key=f"smart_suggestion_{index}",
+            use_container_width=True
+        ):
+
+            st.session_state.question_input = suggestion
+            st.session_state.submit_suggestion = True
+            st.rerun()
+
+
 # Original question form
 with st.form("question_form"):
 
     question = st.text_input(
         "Your question",
-        placeholder="For example: Which game has the most open critical bugs?"
+        placeholder="For example: Which game has the most open critical bugs?",
+        key="question_input"
     )
 
     ask_clicked = st.form_submit_button("Ask")
 
+if ask_clicked or st.session_state.get("submit_suggestion", False):
 
-if ask_clicked:
+    st.session_state.submit_suggestion = False
 
     st.session_state.app_error = None
     st.session_state.last_result = None
@@ -565,21 +866,46 @@ if ask_clicked:
 
             else:
 
-                st.session_state.chat_history.append({
-                    "role": "user",
-                    "content": question
-                })
+                  try:
+                      save_query_history(
+                          question,
+                          result["interpreted_request"],
+                          result["sql"],
+                          "success"
+                      )
+                  except Exception as history_error:
+                      st.warning(
+                          f"Could not save query history: {history_error}"
+                      )
 
-                st.session_state.chat_history.append({
-                    "role": "assistant",
-                    "content": result["interpreted_request"]
-                })
+                  st.session_state.chat_history.append({
+                      "role": "user",
+                      "content": question
+                  })
 
-                st.session_state.last_result = result
+                  st.session_state.chat_history.append({
+                      "role": "assistant",
+                      "content": result["interpreted_request"]
+                  })
+
+                  st.session_state.last_result = result
 
         except Exception as error:
 
-            st.session_state.app_error = str(error)
+              try:
+                  save_query_history(
+                      question,
+                      None,
+                      None,
+                      "failed",
+                      str(error)
+                  )
+              except Exception as history_error:
+                  st.warning(
+                      f"Could not save query history: {history_error}"
+                  )
+
+              st.session_state.app_error = str(error)
 
 
 # Clarification form
@@ -603,6 +929,7 @@ if st.session_state.pending_question:
         )
 
         continue_clicked = st.form_submit_button("Continue")
+
 
     if continue_clicked:
 
@@ -635,13 +962,28 @@ if st.session_state.pending_question:
                     st.session_state.pending_question = combined_question
                     st.session_state.follow_up = result["follow_up"]
                     st.session_state.clarification_id += 1
+
                     st.session_state.clarification_context = {
                         "original_question": combined_question,
                         "clarification_question": result["follow_up"]
                     }
+
                     st.session_state.last_result = None
 
                 else:
+
+                    # Save successful query
+                    try:
+                        save_query_history(
+                            combined_question,
+                            result["interpreted_request"],
+                            result["sql"],
+                            "success"
+                        )
+                    except Exception as history_error:
+                        st.warning(
+                            f"Could not save query history: {history_error}"
+                        )
 
                     st.session_state.pending_question = None
                     st.session_state.follow_up = None
@@ -664,7 +1006,22 @@ if st.session_state.pending_question:
 
             except Exception as error:
 
+                # Save failed query
+                try:
+                    save_query_history(
+                        combined_question,
+                        None,
+                        None,
+                        "failed",
+                        str(error)
+                    )
+                except Exception as history_error:
+                    st.warning(
+                        f"Could not save query history: {history_error}"
+                    )
+
                 st.session_state.app_error = str(error)
+
 
 # Display errors
 if st.session_state.app_error:
@@ -694,15 +1051,66 @@ if st.session_state.last_result:
     st.subheader("AI SQL Explanation")
     st.info(result["sql_explanation"])
 
+    # Query Performance Analysis
+    st.subheader("⚡ Query Performance Analysis")
+
+    performance_col1, performance_col2 = st.columns(2)
+
+    with performance_col1:
+        st.metric(
+            "Execution Time",
+            f"{result['execution_time_ms']:.2f} ms"
+        )
+
+    with performance_col2:
+        st.metric(
+            "Rows Retrieved",
+            result["rows_retrieved"]
+        )
+
+        st.caption(
+        "Execution time measures database query execution "
+        "and result retrieval, excluding AI processing."
+    )
+
+    # Display query results
     if result["rows"]:
 
         st.write("**Results** (showing up to 50 rows):")
 
         st.dataframe(
-            result["rows"],
-            width="stretch"
-        )
+    result["rows"],
+    width="stretch",
+    hide_index=True
+)
 
+        # CSV Export
+        csv_data = pd.DataFrame(
+            result["rows"],
+            columns=result["columns"]
+        ).to_csv(index=False)
+
+        st.download_button(
+            label="📥 Download CSV",
+            data=csv_data,
+            file_name="query_results.csv",
+            mime="text/csv",
+            key="download_query_results"
+        )
+        # AI Result Summary
+        summary = result["result_summary"]
+
+        st.subheader("AI Result Summary")
+        st.info(summary["summary"])
+
+        if summary["key_findings"]:
+
+            st.write("**Key Findings:**")
+
+            for finding in summary["key_findings"]:
+                st.markdown(f"- {finding}")
+
+        # AI Visual Analytics
         create_visualization(result["rows"])
 
     else:

@@ -3,3 +3,5 @@ streamlit==1.67.0
 psycopg2-binary==2.9.13
 google-genai
 pydantic==2.13.5
+groq
+sqlglot
