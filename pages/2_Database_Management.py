@@ -6,7 +6,7 @@ import streamlit as st
 
 from dotenv import load_dotenv
 from psycopg2 import sql
-
+from db import get_db_connection
 
 # Load environment variables
 load_dotenv()
@@ -21,22 +21,8 @@ st.set_page_config(
 
 
 # Database connection
-# Database connection
 def get_connection():
-
-    app_db_user = os.getenv("APP_DB_USER")
-    app_db_password = os.getenv("APP_DB_PASSWORD")
-
-    if not app_db_user or not app_db_password:
-        raise ValueError("APP_DB_USER or APP_DB_PASSWORD is missing from .env.")
-
-    return psycopg2.connect(
-        host="localhost",
-        database="indie_game_tracker_db",
-        user=app_db_user,
-        password=app_db_password,
-        port=5432
-    )
+    return get_db_connection()
 
 
 # Get all database tables
